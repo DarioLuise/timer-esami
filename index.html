@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Timer Esami</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+          colors: {
+            bg: '#0c0d10',
+            surface: '#14161b',
+            border: '#242832',
+            primary: '#f3f4f6',
+            secondary: '#9ca3af',
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    /* Assicura numeri tabulari per evitare slittamenti durante il countdown */
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    /* Stile pulito per l'input date su sfondo scuro */
+    input[type="date"]::-webkit-calendar-picker-indicator {
+      filter: invert(0.8);
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body class="bg-bg text-primary font-sans antialiased min-h-screen flex flex-col selection:bg-neutral-700 selection:text-white">
+
+  <!-- Intestazione -->
+  <header class="w-full border-b border-border bg-bg/95 sticky top-0 z-20 backdrop-blur-sm">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+      
+      <!-- Data e ora corrente -->
+      <div class="flex items-baseline gap-3">
+        <span id="current-date" class="text-sm font-medium text-primary capitalize"></span>
+        <span id="current-time" class="font-mono tabular-nums text-sm text-secondary"></span>
+      </div>
+
+      <!-- Controlli modalità e vista -->
+      <div class="flex flex-wrap items-center gap-2">
+        <!-- Toggle modalità calcolo -->
+        <div class="inline-flex rounded-lg border border-border bg-surface p-0.5 text-xs" role="group" aria-label="Modalità conteggio">
+          <button
+            id="mode-real"
+            type="button"
+            class="px-2.5 py-1.5 rounded-md font-medium transition-colors"
+          >
+            Reale (escluso oggi + ore)
+          </button>
+          <button
+            id="mode-calendar"
+            type="button"
+            class="px-2.5 py-1.5 rounded-md font-medium transition-colors"
+          >
+            Calendario (incluso oggi)
+          </button>
+        </div>
+
+        <!-- Mostra/Nascondi controlli -->
+        <button
+          id="toggle-controls-btn"
+          type="button"
+          class="px-3 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-secondary hover:text-primary hover:border-neutral-600 transition-colors"
+        >
+          Nascondi controlli
+        </button>
+
+        <!-- Schermo intero -->
+        <button
+          id="fullscreen-btn"
+          type="button"
+          class="px-3 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-secondary hover:text-primary hover:border-neutral-600 transition-colors"
+        >
+          Schermo intero
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Contenuto principale -->
+  <main class="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 flex flex-col gap-6">
+
+    <!-- Barra di inserimento rapida (nascosta in modalità focus) -->
+    <section id="controls-panel" class="rounded-xl border border-border bg-surface p-4">
+      <form id="add-exam-form" class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+        <div class="sm:col-span-5">
+          <label for="exam-name" class="block text-xs text-secondary mb-1">Esame</label>
+          <input
+            id="exam-name"
+            type="text"
+            required
+            placeholder="es. Analisi 2"
+            class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-primary placeholder-neutral-600 focus:outline-none focus:border-neutral-500"
+          />
+        </div>
+        <div class="sm:col-span-2">
+          <label for="exam-type" class="block text-xs text-secondary mb-1">Tipo</label>
+          <select
+            id="exam-type"
+            class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-primary focus:outline-none focus:border-neutral-500"
+          >
+            <option value="Scritto">Scritto</option>
+            <option value="Orale">Orale</option>
+            <option value="Altro">Altro</option>
+            <option value="">Nessuno</option>
+          </select>
+        </div>
+        <div class="sm:col-span-3">
+          <label for="exam-date" class="block text-xs text-secondary mb-1">Data esame (esclusa)</label>
+          <input
+            id="exam-date"
+            type="date"
+            required
+            class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm font-mono text-primary focus:outline-none focus:border-neutral-500"
+          />
+        </div>
+        <div class="sm:col-span-2 flex gap-2">
+          <button
+            type="submit"
+            class="w-full rounded-lg bg-primary text-bg font-medium text-sm px-4 py-2 hover:bg-neutral-200 transition-colors"
+          >
+            Aggiungi
+          </button>
+        </div>
+      </form>
+
+      <!-- Barra azioni secondarie -->
+      <div class="mt-3 pt-3 border-t border-border/70 flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
+        <span>Il giorno dell'esame è sempre escluso dal conteggio (traguardo 00:00).</span>
+        <div id="clear-container" class="flex items-center gap-2">
+          <button
+            id="clear-all-btn"
+            type="button"
+            class="text-secondary hover:text-red-400 transition-colors px-2 py-1 rounded"
+          >
+            Svuota
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Messaggio discreto di stato (es. fallback fullscreen) -->
+    <div id="status-banner" class="hidden rounded-lg border border-border bg-surface px-4 py-2 text-xs text-secondary flex items-center justify-between">
+      <span id="status-banner-text"></span>
+      <button id="status-banner-close" type="button" class="text-primary hover:underline ml-4">Chiudi</button>
+    </div>
+
+    <!-- Griglia delle schede esami -->
+    <section id="exams-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <!-- Popolato dinamicamente via JS -->
+    </section>
+
+    <!-- Stato vuoto -->
+    <div id="empty-state" class="hidden rounded-xl border border-border bg-surface p-10 text-center text-sm text-secondary">
+      Nessuna data inserita. Usa la barra sopra per aggiungere un esame.
+    </div>
+
+  </main>
+
+  <script>
+    (function () {
+      const STORAGE_KEY = 'timer_esami_data_v1';
+      const MODE_KEY = 'timer_esami_mode_v1';
+
+      // Dati predefiniti caricati solo se localStorage è completamente vuoto (mai inizializzato)
+      const DEFAULT_EXAMS = [
+        { id: 'def-1', name: 'Algoritmi e Strutture Dati', type: 'Scritto', date: '2027-01-07' },
+        { id: 'def-2', name: 'Elettrotecnica', type: 'Scritto', date: '2027-01-21' },
+        { id: 'def-3', name: 'Analisi 2', type: 'Scritto', date: '2027-01-22' },
+        { id: 'def-4', name: 'Fisica 2', type: 'Scritto', date: '2027-02-02' },
+        { id: 'def-5', name: 'Analisi dei Segnali', type: 'Scritto', date: '2027-02-16' }
+      ];
+
+      // Stato applicazione
+      let exams = loadExams();
+      let displayMode = loadMode(); // 'real' | 'calendar'
+      let controlsVisible = true;
+      let editingId = null;
+      let confirmClear = false;
+      let fallbackFullscreen = false;
+
+      // Riferimenti DOM
+      const currentDateEl = document.getElementById('current-date');
+      const currentTimeEl = document.getElementById('current-time');
+      const modeRealBtn = document.getElementById('mode-real');
+      const modeCalendarBtn = document.getElementById('mode-calendar');
+      const toggleControlsBtn = document.getElementById('toggle-controls-btn');
+      const fullscreenBtn = document.getElementById('fullscreen-btn');
+      const controlsPanel = document.getElementById('controls-panel');
+      const addForm = document.getElementById('add-exam-form');
+      const nameInput = document.getElementById('exam-name');
+      const typeInput = document.getElementById('exam-type');
+      const dateInput = document.getElementById('exam-date');
+      const clearContainer = document.getElementById('clear-container');
+      const examsGrid = document.getElementById('exams-grid');
+      const emptyState = document.getElementById('empty-state');
+      const statusBanner = document.getElementById('status-banner');
+      const statusBannerText = document.getElementById('status-banner-text');
+      const statusBannerClose = document.getElementById('status-banner-close');
+
+      // --- Persistenza ---
+      function loadExams() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw === null) {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_EXAMS));
+            return [...DEFAULT_EXAMS];
+          }
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (err) {
+          return [...DEFAULT_EXAMS];
+        }
+      }
+
+      function saveExams() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(exams));
+        } catch (err) {
+          // Ignora eventuali limiti di storage in ambienti restrittivi
+        }
+      }
+
+      function loadMode() {
+        try {
+          const saved = localStorage.getItem(MODE_KEY);
+          return saved === 'calendar' ? 'calendar' : 'real';
+        } catch (err) {
+          return 'real';
+        }
+      }
+
+      function saveMode() {
+        try {
+          localStorage.setItem(MODE_KEY, displayMode);
+        } catch (err) {}
+      }
+
+      // --- Utilità Date (strettamente locali, zero bug di fuso orario) ---
+      function parseLocalMidnight(isoDateStr) {
+        const parts = isoDateStr.split('-').map(Number);
+        return new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0);
+      }
+
+      function getTodayMidnight(now) {
+        return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      }
+
+      function getTomorrowMidnight(now) {
+        return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+      }
+
+      function formatDisplayDate(isoDateStr) {
+        const d = parseLocalMidnight(isoDateStr);
+        return new Intl.DateTimeFormat('it-IT', {
+          weekday: 'short',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric'
+        }).format(d);
+      }
+
+      function formatHHMMSS(ms) {
+        const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      // --- Calcolo stato e ordinamento ---
+      function getSortedExams(now) {
+        const todayMidnight = getTodayMidnight(now);
+        const upcoming = [];
+        const passed = [];
+
+        for (const exam of exams) {
+          const target = parseLocalMidnight(exam.date);
+          if (target.getTime() < todayMidnight.getTime()) {
+            passed.push({ ...exam, _target: target, _passed: true });
+          } else {
+            upcoming.push({ ...exam, _target: target, _passed: false });
+          }
+        }
+
+        // Ordinamento cronologico crescente
+        upcoming.sort((a, b) => a._target - b._target || a.name.localeCompare(b.name));
+        passed.sort((a, b) => b._target - a._target || a.name.localeCompare(b.name));
+
+        return [...upcoming, ...passed];
+      }
+
+      // --- Aggiornamento orologio intestazione ---
+      function updateHeaderClock(now) {
+        currentDateEl.textContent = new Intl.DateTimeFormat('it-IT', {
+          weekday: 'long',
+          day: 'numeric',
+          month: 'long',
+          year: 'numeric'
+        }).format(now);
+
+        currentTimeEl.textContent = new Intl.DateTimeFormat('it-IT', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit'
+        }).format(now);
+      }
+
+      // --- Aggiornamento pulsanti modalità ---
+      function updateModeButtons() {
+        const activeClasses = ['bg-neutral-800', 'text-primary'];
+        const inactiveClasses = ['text-secondary', 'hover:text-primary'];
+
+        if (displayMode === 'real') {
+          modeRealBtn.classList.add(...activeClasses);
+          modeRealBtn.classList.remove(...inactiveClasses);
+          modeCalendarBtn.classList.remove(...activeClasses);
+          modeCalendarBtn.classList.add(...inactiveClasses);
+        } else {
+          modeCalendarBtn.classList.add(...activeClasses);
+          modeCalendarBtn.classList.remove(...inactiveClasses);
+          modeRealBtn.classList.remove(...activeClasses);
+          modeRealBtn.classList.add(...inactiveClasses);
+        }
+      }
+
+      // --- Rendering barra "Svuota" con conferma inline (senza confirm()) ---
+      function renderClearControl() {
+        if (!confirmClear) {
+          clearContainer.innerHTML = `
+            <button id="clear-all-btn" type="button" class="text-secondary hover:text-red-400 transition-colors px-2 py-1 rounded">
+              Svuota
+            </button>
+          `;
+          document.getElementById('clear-all-btn').addEventListener('click', () => {
+            confirmClear = true;
+            renderClearControl();
+          });
+        } else {
+          clearContainer.innerHTML = `
+            <span class="text-secondary">Rimuovere tutte le date?</span>
+            <button id="confirm-clear-yes" type="button" class="text-red-400 hover:text-red-300 font-medium px-2 py-1 rounded border border-red-900/60 bg-red-950/30">
+              Conferma
+            </button>
+            <button id="confirm-clear-no" type="button" class="text-secondary hover:text-primary px-2 py-1 rounded">
+              Annulla
+            </button>
+          `;
+          document.getElementById('confirm-clear-yes').addEventListener('click', () => {
+            exams = [];
+            editingId = null;
+            confirmClear = false;
+            saveExams();
+            renderClearControl();
+            renderExams();
+          });
+          document.getElementById('confirm-clear-no').addEventListener('click', () => {
+            confirmClear = false;
+            renderClearControl();
+          });
+        }
+      }
+
+      // --- Rendering completo schede ---
+      function renderExams() {
+        const now = new Date();
+        const todayMidnight = getTodayMidnight(now);
+        const tomorrowMidnight = getTomorrowMidnight(now);
+        const remTodayMs = tomorrowMidnight.getTime() - now.getTime();
+        const sorted = getSortedExams(now);
+
+        if (sorted.length === 0) {
+          examsGrid.innerHTML = '';
+          emptyState.classList.remove('hidden');
+          return;
+        }
+
+        emptyState.classList.add('hidden');
+        let previousUpcomingTarget = null;
+
+        examsGrid.innerHTML = sorted.map((exam) => {
+          const target = exam._target;
+          const isToday = target.getTime() === todayMidnight.getTime();
+          const isPassed = exam._passed;
+
+          // Giorni di calendario da oggi alla vigilia (giorno esame escluso)
+          const calendarDays = Math.round((target.getTime() - todayMidnight.getTime()) / 86400000);
+          // Giorni interi pieni da domani alla vigilia (giorno esame escluso)
+          const fullDays = Math.max(0, Math.round((target.getTime() - tomorrowMidnight.getTime()) / 86400000));
+
+          // Distanza netta rispetto all'esame precedente in lista (solo per esami futuri/odierni)
+          let deltaLabel = '';
+          if (!isPassed) {
+            if (previousUpcomingTarget !== null) {
+              const deltaDays = Math.round((target.getTime() - previousUpcomingTarget.getTime()) / 86400000);
+              deltaLabel = deltaDays === 0 ? 'stesso giorno del prec.' : `+${deltaDays} gg dal prec.`;
+            }
+            previousUpcomingTarget = target;
+          }
+
+          // Indicatore cromatico sottile sul bordo sinistro per prossimità temporale
+          let borderAccent = 'border-l-neutral-700';
+          if (isPassed) {
+            borderAccent = 'border-l-neutral-800';
+          } else if (isToday || calendarDays <= 7) {
+            borderAccent = 'border-l-red-500/75';
+          } else if (calendarDays <= 14) {
+            borderAccent = 'border-l-amber-500/75';
+          }
+
+          // Modalità modifica inline
+          if (editingId === exam.id) {
+            return `
+              <article class="rounded-xl border border-border border-l-4 ${borderAccent} bg-surface p-5 flex flex-col gap-3">
+                <div class="flex flex-col gap-2.5">
+                  <div>
+                    <label class="block text-xs text-secondary mb-1">Esame</label>
+                    <input type="text" data-edit-name="${exam.id}" value="${escapeHtml(exam.name)}" class="w-full rounded-lg border border-border bg-bg px-3 py-1.5 text-sm text-primary focus:outline-none focus:border-neutral-500" />
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block text-xs text-secondary mb-1">Tipo</label>
+                      <select data-edit-type="${exam.id}" class="w-full rounded-lg border border-border bg-bg px-2.5 py-1.5 text-sm text-primary focus:outline-none focus:border-neutral-500">
+                        <option value="Scritto" ${exam.type === 'Scritto' ? 'selected' : ''}>Scritto</option>
+                        <option value="Orale" ${exam.type === 'Orale' ? 'selected' : ''}>Orale</option>
+                        <option value="Altro" ${exam.type === 'Altro' ? 'selected' : ''}>Altro</option>
+                        <option value="" ${!exam.type ? 'selected' : ''}>Nessuno</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-xs text-secondary mb-1">Data</label>
+                      <input type="date" data-edit-date="${exam.id}" value="${exam.date}" class="w-full rounded-lg border border-border bg-bg px-2.5 py-1.5 text-sm font-mono text-primary focus:outline-none focus:border-neutral-500" />
+                    </div>
+                  </div>
+                </div>
+                <div class="flex items-center justify-end gap-2 pt-2 border-t border-border/70">
+                  <button type="button" data-action="cancel-edit" class="px-3 py-1.5 rounded-lg text-xs text-secondary hover:text-primary">Annulla</button>
+                  <button type="button" data-action="save-edit" data-id="${exam.id}" class="px-3 py-1.5 rounded-lg bg-primary text-bg text-xs font-medium hover:bg-neutral-200">Salva</button>
+                </div>
+              </article>
+            `;
+          }
+
+          // Contenuto centrale del contatore
+          let counterHtml = '';
+          if (isPassed) {
+            counterHtml = `
+              <div class="py-3">
+                <div class="font-mono tabular-nums text-3xl font-semibold tracking-tight text-neutral-500">PASSATO</div>
+              </div>
+            `;
+          } else if (isToday) {
+            counterHtml = `
+              <div class="py-3">
+                <div class="font-mono tabular-nums text-4xl sm:text-5xl font-bold tracking-tight text-red-400">OGGI</div>
+              </div>
+            `;
+          } else if (displayMode === 'real') {
+            counterHtml = `
+              <div class="py-2">
+                <div class="flex items-baseline gap-2">
+                  <span class="font-mono tabular-nums text-5xl sm:text-6xl font-bold tracking-tight text-primary" data-live-days="${exam.id}">${fullDays}</span>
+                  <span class="text-sm text-secondary font-medium">${fullDays === 1 ? 'giorno pieno' : 'giorni pieni'}</span>
+                </div>
+                <div class="mt-2 flex items-baseline justify-between gap-2">
+                  <span class="font-mono tabular-nums text-lg text-secondary" data-live-clock="${exam.id}">+${formatHHMMSS(remTodayMs)}</span>
+                  <span class="text-xs text-neutral-500 font-mono tabular-nums">(${calendarDays} gg incluso oggi)</span>
+                </div>
+              </div>
+            `;
+          } else {
+            counterHtml = `
+              <div class="py-3">
+                <div class="flex items-baseline gap-2">
+                  <span class="font-mono tabular-nums text-5xl sm:text-6xl font-bold tracking-tight text-primary">${calendarDays}</span>
+                  <span class="text-sm text-secondary font-medium">${calendarDays === 1 ? 'giorno' : 'giorni'}</span>
+                </div>
+              </div>
+            `;
+          }
+
+          const cardOpacity = isPassed ? 'opacity-50' : '';
+          const actionsVisibility = controlsVisible ? 'flex' : 'hidden';
+
+          return `
+            <article class="rounded-xl border border-border border-l-4 ${borderAccent} bg-surface p-5 flex flex-col justify-between gap-4 ${cardOpacity}">
+              <!-- Intestazione scheda -->
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <h2 class="text-base font-semibold text-primary leading-snug truncate" title="${escapeHtml(exam.name)}">${escapeHtml(exam.name)}</h2>
+                  <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-secondary">
+                    <span class="font-mono tabular-nums">${formatDisplayDate(exam.date)}</span>
+                    ${exam.type ? `<span class="px-1.5 py-0.5 rounded border border-border bg-bg text-[11px] text-secondary">${escapeHtml(exam.type)}</span>` : ''}
+                  </div>
+                </div>
+                <div class="${actionsVisibility} items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    data-action="edit"
+                    data-id="${exam.id}"
+                    class="px-2 py-1 rounded text-xs text-secondary hover:text-primary hover:bg-bg transition-colors"
+                    title="Modifica"
+                  >
+                    Modifica
+                  </button>
+                  <button
+                    type="button"
+                    data-action="delete"
+                    data-id="${exam.id}"
+                    class="px-2 py-1 rounded text-xs text-secondary hover:text-red-400 hover:bg-bg transition-colors"
+                    title="Rimuovi"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              <!-- Contatore -->
+              ${counterHtml}
+
+              <!-- Footer scheda: distanza dal precedente -->
+              <div class="pt-2.5 border-t border-border/60 flex items-center justify-between text-xs text-neutral-500 min-h-[26px]">
+                <span class="font-mono tabular-nums">${deltaLabel}</span>
+                <span>${isPassed ? 'Concluso' : 'Escluso giorno esame'}</span>
+              </div>
+            </article>
+          `;
+        }).join('');
+      }
+
+      // --- Aggiornamento leggero al secondo (evita di ricostruire il DOM durante l'editing) ---
+      let lastDayKey = '';
+      function tick() {
+        const now = new Date();
+        updateHeaderClock(now);
+
+        const dayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+        if (lastDayKey && lastDayKey !== dayKey) {
+          // Cambio giorno a mezzanotte: ricalcola e riordina tutto
+          lastDayKey = dayKey;
+          renderExams();
+          return;
+        }
+        lastDayKey = dayKey;
+
+        if (displayMode === 'real' && editingId === null) {
+          const tomorrowMidnight = getTomorrowMidnight(now);
+          const remTodayMs = tomorrowMidnight.getTime() - now.getTime();
+          const formattedClock = `+${formatHHMMSS(remTodayMs)}`;
+          document.querySelectorAll('[data-live-clock]').forEach((el) => {
+            el.textContent = formattedClock;
+          });
+        }
+      }
+
+      // --- Event Listeners ---
+      modeRealBtn.addEventListener('click', () => {
+        displayMode = 'real';
+        saveMode();
+        updateModeButtons();
+        renderExams();
+      });
+
+      modeCalendarBtn.addEventListener('click', () => {
+        displayMode = 'calendar';
+        saveMode();
+        updateModeButtons();
+        renderExams();
+      });
+
+      toggleControlsBtn.addEventListener('click', () => {
+        controlsVisible = !controlsVisible;
+        controlsPanel.classList.toggle('hidden', !controlsVisible);
+        toggleControlsBtn.textContent = controlsVisible ? 'Nascondi controlli' : 'Mostra controlli';
+        if (!controlsVisible && editingId !== null) {
+          editingId = null;
+        }
+        renderExams();
+      });
+
+      function showBanner(msg) {
+        statusBannerText.textContent = msg;
+        statusBanner.classList.remove('hidden');
+      }
+
+      statusBannerClose.addEventListener('click', () => {
+        statusBanner.classList.add('hidden');
+      });
+
+      fullscreenBtn.addEventListener('click', async () => {
+        try {
+          if (!document.fullscreenElement) {
+            await document.documentElement.requestFullscreen();
+            fullscreenBtn.textContent = 'Esci schermo intero';
+          } else {
+            await document.exitFullscreen();
+            fullscreenBtn.textContent = 'Schermo intero';
+          }
+        } catch (err) {
+          // Fallback visivo pulito se Fullscreen API è bloccata (es. iframe)
+          fallbackFullscreen = !fallbackFullscreen;
+          controlsVisible = !fallbackFullscreen;
+          controlsPanel.classList.toggle('hidden', !controlsVisible);
+          toggleControlsBtn.textContent = controlsVisible ? 'Nascondi controlli' : 'Mostra controlli';
+          fullscreenBtn.textContent = fallbackFullscreen ? 'Esci vista focus' : 'Schermo intero';
+          if (fallbackFullscreen) {
+            showBanner('Schermo intero bloccato dal browser/frame: attivata vista focus pulita.');
+          } else {
+            statusBanner.classList.add('hidden');
+          }
+          renderExams();
+        }
+      });
+
+      document.addEventListener('fullscreenchange', () => {
+        fullscreenBtn.textContent = document.fullscreenElement ? 'Esci schermo intero' : 'Schermo intero';
+      });
+
+      addForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = nameInput.value.trim();
+        const type = typeInput.value;
+        const date = dateInput.value;
+        if (!name || !date) return;
+
+        exams.push({
+          id: 'ex-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+          name,
+          type,
+          date
+        });
+        saveExams();
+        nameInput.value = '';
+        dateInput.value = '';
+        renderExams();
+      });
+
+      // Delegazione eventi sulle schede (modifica, salvataggio, rimozione)
+      examsGrid.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-action]');
+        if (!btn) return;
+
+        const action = btn.dataset.action;
+        const id = btn.dataset.id;
+
+        if (action === 'delete') {
+          exams = exams.filter((ex) => ex.id !== id);
+          if (editingId === id) editingId = null;
+          saveExams();
+          renderExams();
+        } else if (action === 'edit') {
+          editingId = id;
+          renderExams();
+        } else if (action === 'cancel-edit') {
+          editingId = null;
+          renderExams();
+        } else if (action === 'save-edit') {
+          const newName = examsGrid.querySelector(`[data-edit-name="${id}"]`)?.value.trim();
+          const newType = examsGrid.querySelector(`[data-edit-type="${id}"]`)?.value ?? '';
+          const newDate = examsGrid.querySelector(`[data-edit-date="${id}"]`)?.value;
+
+          if (!newName || !newDate) return;
+
+          exams = exams.map((ex) =>
+            ex.id === id ? { ...ex, name: newName, type: newType, date: newDate } : ex
+          );
+          editingId = null;
+          saveExams();
+          renderExams();
+        }
+      });
+
+      // Inizializzazione
+      updateModeButtons();
+      renderClearControl();
+      renderExams();
+      tick();
+      setInterval(tick, 1000);
+    })();
+  </script>
+</body>
+</html>

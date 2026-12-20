@@ -172,6 +172,16 @@
 
   </main>
 
+  <!-- Overlay e Drawer laterale per schede di completamento materia -->
+  <div id="drawer-backdrop" class="hidden fixed inset-0 z-40 bg-black/65 backdrop-blur-[2px]"></div>
+  <aside
+    id="boards-drawer"
+    class="hidden fixed inset-y-0 right-0 z-50 w-full sm:max-w-lg bg-surface border-l border-border shadow-2xl flex flex-col"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Schede di avanzamento materia"
+  ></aside>
+
   <script>
     (function () {
       const STORAGE_KEY = 'timer_esami_data_v1';
@@ -179,20 +189,30 @@
 
       // Dati predefiniti caricati solo se localStorage è completamente vuoto (mai inizializzato)
       const DEFAULT_EXAMS = [
-        { id: 'def-1', name: 'Algoritmi e Strutture Dati', type: 'Scritto', date: '2027-01-07' },
-        { id: 'def-2', name: 'Elettrotecnica', type: 'Scritto', date: '2027-01-21' },
-        { id: 'def-3', name: 'Analisi 2', type: 'Scritto', date: '2027-01-22' },
-        { id: 'def-4', name: 'Fisica 2', type: 'Scritto', date: '2027-02-02' },
-        { id: 'def-5', name: 'Analisi dei Segnali', type: 'Scritto', date: '2027-02-16' }
+        { id: 'def-1', name: 'Algoritmi e Strutture Dati', type: 'Scritto', date: '2027-01-07', boards: [] },
+        { id: 'def-2', name: 'Elettrotecnica', type: 'Scritto', date: '2027-01-21', boards: [] },
+        { id: 'def-3', name: 'Analisi 2', type: 'Scritto', date: '2027-01-22', boards: [] },
+        { id: 'def-4', name: 'Fisica 2', type: 'Scritto', date: '2027-02-02', boards: [] },
+        { id: 'def-5', name: 'Analisi dei Segnali', type: 'Scritto', date: '2027-02-16', boards: [] }
       ];
 
-      // Stato applicazione
+      // Stato applicazione principale
       let exams = loadExams();
       let displayMode = loadMode(); // 'real' | 'calendar'
       let controlsVisible = true;
       let editingId = null;
       let confirmClear = false;
       let fallbackFullscreen = false;
+
+      // Stato drawer schede materia
+      let activeExamId = null;
+      let activeBoardId = null;
+      let isCreatingBoard = false;
+      let editingBoardId = null;
+      let confirmDeleteBoardId = null;
+      let editingItemId = null;
+      let itemFilter = 'all'; // 'all' | 'todo' | 'done'
+      let confirmClearDone = false;
 
       // Riferimenti DOM
       const currentDateEl = document.getElementById('current-date');
@@ -212,19 +232,48 @@
       const statusBanner = document.getElementById('status-banner');
       const statusBannerText = document.getElementById('status-banner-text');
       const statusBannerClose = document.getElementById('status-banner-close');
+      const drawerBackdrop = document.getElementById('drawer-backdrop');
+      const drawerPanel = document.getElementById('boards-drawer');
 
-      // --- Persistenza ---
+      // --- Utilità generiche e Persistenza ---
+      function makeId(prefix) {
+        return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      }
+
+      function normalizeExams(list) {
+        if (!Array.isArray(list)) return [];
+        return list.map((ex) => ({
+          id: ex.id || makeId('ex'),
+          name: typeof ex.name === 'string' ? ex.name : '',
+          type: typeof ex.type === 'string' ? ex.type : '',
+          date: typeof ex.date === 'string' ? ex.date : '',
+          boards: Array.isArray(ex.boards)
+            ? ex.boards.map((b) => ({
+                id: b.id || makeId('brd'),
+                title: typeof b.title === 'string' && b.title.trim() ? b.title.trim() : 'Scheda',
+                items: Array.isArray(b.items)
+                  ? b.items.map((it) => ({
+                      id: it.id || makeId('itm'),
+                      text: typeof it.text === 'string' ? it.text : '',
+                      done: Boolean(it.done)
+                    }))
+                  : []
+              }))
+            : []
+        }));
+      }
+
       function loadExams() {
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (raw === null) {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_EXAMS));
-            return [...DEFAULT_EXAMS];
+            const initial = normalizeExams(DEFAULT_EXAMS);
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(initial));
+            return initial;
           }
-          const parsed = JSON.parse(raw);
-          return Array.isArray(parsed) ? parsed : [];
+          return normalizeExams(JSON.parse(raw));
         } catch (err) {
-          return [...DEFAULT_EXAMS];
+          return normalizeExams(DEFAULT_EXAMS);
         }
       }
 
@@ -249,6 +298,29 @@
         try {
           localStorage.setItem(MODE_KEY, displayMode);
         } catch (err) {}
+      }
+
+      // --- Statistiche avanzamento ---
+      function getBoardStats(board) {
+        const total = board.items.length;
+        const done = board.items.filter((i) => i.done).length;
+        return { done, total, pct: total ? Math.round((done / total) * 100) : 0 };
+      }
+
+      function getExamStats(exam) {
+        const boards = Array.isArray(exam.boards) ? exam.boards : [];
+        let total = 0;
+        let done = 0;
+        for (const b of boards) {
+          total += b.items.length;
+          done += b.items.filter((i) => i.done).length;
+        }
+        return {
+          boardsCount: boards.length,
+          done,
+          total,
+          pct: total ? Math.round((done / total) * 100) : 0
+        };
       }
 
       // --- Utilità Date (strettamente locali, zero bug di fuso orario) ---
@@ -293,6 +365,15 @@
           .replace(/'/g, '&#39;');
       }
 
+      function getCountdownBadge(exam, now) {
+        const target = parseLocalMidnight(exam.date);
+        const todayMidnight = getTodayMidnight(now);
+        const diffDays = Math.round((target.getTime() - todayMidnight.getTime()) / 86400000);
+        if (diffDays < 0) return 'Passato';
+        if (diffDays === 0) return 'Oggi';
+        return diffDays === 1 ? '1 giorno' : `${diffDays} gg`;
+      }
+
       // --- Calcolo stato e ordinamento ---
       function getSortedExams(now) {
         const todayMidnight = getTodayMidnight(now);
@@ -308,7 +389,6 @@
           }
         }
 
-        // Ordinamento cronologico crescente
         upcoming.sort((a, b) => a._target - b._target || a.name.localeCompare(b.name));
         passed.sort((a, b) => b._target - a._target || a.name.localeCompare(b.name));
 
@@ -349,7 +429,7 @@
         }
       }
 
-      // --- Rendering barra "Svuota" con conferma inline (senza confirm()) ---
+      // --- Rendering barra "Svuota" con conferma inline ---
       function renderClearControl() {
         if (!confirmClear) {
           clearContainer.innerHTML = `
@@ -375,6 +455,7 @@
             exams = [];
             editingId = null;
             confirmClear = false;
+            closeDrawer();
             saveExams();
             renderClearControl();
             renderExams();
@@ -386,7 +467,7 @@
         }
       }
 
-      // --- Rendering completo schede ---
+      // --- Rendering completo schede esami ---
       function renderExams() {
         const now = new Date();
         const todayMidnight = getTodayMidnight(now);
@@ -407,13 +488,11 @@
           const target = exam._target;
           const isToday = target.getTime() === todayMidnight.getTime();
           const isPassed = exam._passed;
+          const stats = getExamStats(exam);
 
-          // Giorni di calendario da oggi alla vigilia (giorno esame escluso)
           const calendarDays = Math.round((target.getTime() - todayMidnight.getTime()) / 86400000);
-          // Giorni interi pieni da domani alla vigilia (giorno esame escluso)
           const fullDays = Math.max(0, Math.round((target.getTime() - tomorrowMidnight.getTime()) / 86400000));
 
-          // Distanza netta rispetto all'esame precedente in lista (solo per esami futuri/odierni)
           let deltaLabel = '';
           if (!isPassed) {
             if (previousUpcomingTarget !== null) {
@@ -423,7 +502,6 @@
             previousUpcomingTarget = target;
           }
 
-          // Indicatore cromatico sottile sul bordo sinistro per prossimità temporale
           let borderAccent = 'border-l-neutral-700';
           if (isPassed) {
             borderAccent = 'border-l-neutral-800';
@@ -433,7 +511,7 @@
             borderAccent = 'border-l-amber-500/75';
           }
 
-          // Modalità modifica inline
+          // Modalità modifica inline della card esame
           if (editingId === exam.id) {
             return `
               <article class="rounded-xl border border-border border-l-4 ${borderAccent} bg-surface p-5 flex flex-col gap-3">
@@ -504,11 +582,66 @@
             `;
           }
 
+          // Pulsante discreto per aprire le schede di completamento
+          let boardsTriggerHtml = '';
+          if (stats.total > 0) {
+            const doneTone = stats.pct === 100
+              ? 'text-emerald-400 border-emerald-900/60 bg-emerald-950/30 hover:border-emerald-700/70'
+              : 'text-secondary border-border bg-bg hover:text-primary hover:border-neutral-600';
+            boardsTriggerHtml = `
+              <button
+                type="button"
+                data-action="open-boards"
+                data-id="${exam.id}"
+                class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-mono tabular-nums transition-colors ${doneTone}"
+                title="Apri schede di completamento"
+              >
+                <span class="font-sans">Schede (${stats.boardsCount})</span>
+                <span>${stats.done}/${stats.total}</span>
+              </button>
+            `;
+          } else if (stats.boardsCount > 0) {
+            boardsTriggerHtml = `
+              <button
+                type="button"
+                data-action="open-boards"
+                data-id="${exam.id}"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border bg-bg text-[11px] text-secondary hover:text-primary hover:border-neutral-600 transition-colors"
+                title="Apri schede di completamento"
+              >
+                Schede (${stats.boardsCount})
+              </button>
+            `;
+          } else if (controlsVisible) {
+            boardsTriggerHtml = `
+              <button
+                type="button"
+                data-action="open-boards"
+                data-id="${exam.id}"
+                class="px-2 py-0.5 rounded-md text-[11px] text-neutral-400 hover:text-primary hover:bg-bg transition-colors"
+                title="Apri schede di completamento"
+              >
+                + Schede
+              </button>
+            `;
+          } else {
+            boardsTriggerHtml = `<span>${isPassed ? 'Concluso' : 'Escluso giorno esame'}</span>`;
+          }
+
+          // Barra di avanzamento sottile sul fondo della card (visibile solo se esistono voci)
+          const cardProgressBar = stats.total > 0
+            ? `
+              <div class="absolute bottom-0 left-0 right-0 h-0.5 bg-border/50" aria-hidden="true">
+                <div class="h-full ${stats.pct === 100 ? 'bg-emerald-500/80' : 'bg-neutral-400/75'} transition-all duration-300" style="width: ${stats.pct}%"></div>
+              </div>
+            `
+            : '';
+
           const cardOpacity = isPassed ? 'opacity-50' : '';
           const actionsVisibility = controlsVisible ? 'flex' : 'hidden';
 
           return `
-            <article class="rounded-xl border border-border border-l-4 ${borderAccent} bg-surface p-5 flex flex-col justify-between gap-4 ${cardOpacity}">
+            <article class="relative overflow-hidden rounded-xl border border-border border-l-4 ${borderAccent} bg-surface p-5 flex flex-col justify-between gap-4 ${cardOpacity}">
               <!-- Intestazione scheda -->
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0">
@@ -543,17 +676,430 @@
               <!-- Contatore -->
               ${counterHtml}
 
-              <!-- Footer scheda: distanza dal precedente -->
-              <div class="pt-2.5 border-t border-border/60 flex items-center justify-between text-xs text-neutral-500 min-h-[26px]">
-                <span class="font-mono tabular-nums">${deltaLabel}</span>
-                <span>${isPassed ? 'Concluso' : 'Escluso giorno esame'}</span>
+              <!-- Footer scheda: distanza dal precedente + accesso schede -->
+              <div class="pt-2.5 border-t border-border/60 flex items-center justify-between gap-2 text-xs text-neutral-500 min-h-[26px]">
+                <span class="font-mono tabular-nums truncate">${deltaLabel || (isPassed ? 'Concluso' : '')}</span>
+                ${boardsTriggerHtml}
               </div>
+
+              ${cardProgressBar}
             </article>
           `;
         }).join('');
       }
 
-      // --- Aggiornamento leggero al secondo (evita di ricostruire il DOM durante l'editing) ---
+      // --- Gestione Drawer Schede Materia ---
+      function getActiveExam() {
+        return exams.find((ex) => ex.id === activeExamId) || null;
+      }
+
+      function resetDrawerTransientState() {
+        isCreatingBoard = false;
+        editingBoardId = null;
+        confirmDeleteBoardId = null;
+        editingItemId = null;
+        confirmClearDone = false;
+      }
+
+      function focusInDrawer(selector, selectAll = false) {
+        const el = drawerPanel.querySelector(selector);
+        if (el) {
+          el.focus();
+          if (selectAll && typeof el.select === 'function') {
+            el.select();
+          }
+        }
+      }
+
+      function openDrawer(examId) {
+        const exam = exams.find((ex) => ex.id === examId);
+        if (!exam) return;
+
+        activeExamId = examId;
+        activeBoardId = exam.boards.length > 0 ? exam.boards[0].id : null;
+        itemFilter = 'all';
+        resetDrawerTransientState();
+
+        drawerBackdrop.classList.remove('hidden');
+        drawerPanel.classList.remove('hidden');
+        document.body.classList.add('overflow-hidden');
+
+        renderDrawer();
+      }
+
+      function closeDrawer() {
+        activeExamId = null;
+        activeBoardId = null;
+        resetDrawerTransientState();
+        drawerBackdrop.classList.add('hidden');
+        drawerPanel.classList.add('hidden');
+        drawerPanel.innerHTML = '';
+        document.body.classList.remove('overflow-hidden');
+      }
+
+      function renderDrawer() {
+        const exam = getActiveExam();
+        if (!exam) {
+          closeDrawer();
+          return;
+        }
+
+        // Assicura che activeBoardId punti a una scheda valida
+        if (exam.boards.length > 0 && !exam.boards.some((b) => b.id === activeBoardId)) {
+          activeBoardId = exam.boards[0].id;
+        } else if (exam.boards.length === 0) {
+          activeBoardId = null;
+        }
+
+        const now = new Date();
+        const examStats = getExamStats(exam);
+        const activeBoard = exam.boards.find((b) => b.id === activeBoardId) || null;
+
+        // Barra tab delle schede
+        const tabsHtml = exam.boards.map((b) => {
+          const bStats = getBoardStats(b);
+          const isActive = b.id === activeBoardId;
+          const tabStyle = isActive
+            ? 'bg-neutral-800 text-primary border-neutral-600'
+            : 'bg-bg text-secondary border-border hover:text-primary hover:border-neutral-700';
+          return `
+            <button
+              type="button"
+              data-drawer-action="select-board"
+              data-board-id="${b.id}"
+              class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${tabStyle}"
+            >
+              <span>${escapeHtml(b.title)}</span>
+              <span class="font-mono tabular-nums text-[11px] ${bStats.total > 0 && bStats.done === bStats.total ? 'text-emerald-400' : 'text-neutral-500'}">${bStats.done}/${bStats.total}</span>
+            </button>
+          `;
+        }).join('');
+
+        // Sezione creazione nuova scheda inline
+        const newBoardInlineHtml = isCreatingBoard
+          ? `
+            <form data-drawer-form="new-board" class="mt-2.5 flex items-center gap-2">
+              <input
+                id="new-board-input"
+                type="text"
+                required
+                placeholder="Nome scheda (es. Teoria, Esercizi, Orale)"
+                class="flex-1 rounded-lg border border-border bg-bg px-3 py-1.5 text-xs text-primary placeholder-neutral-600 focus:outline-none focus:border-neutral-500"
+              />
+              <button type="submit" class="px-3 py-1.5 rounded-lg bg-primary text-bg text-xs font-medium hover:bg-neutral-200 transition-colors">
+                Crea
+              </button>
+              <button type="button" data-drawer-action="cancel-new-board" class="px-2 py-1.5 rounded-lg text-xs text-secondary hover:text-primary">
+                Annulla
+              </button>
+            </form>
+          `
+          : '';
+
+        // Corpo della scheda attiva (o stato vuoto se non ci sono ancora schede)
+        let bodyHtml = '';
+        if (!activeBoard) {
+          bodyHtml = `
+            <div class="flex-1 overflow-y-auto p-6 flex flex-col justify-center">
+              <div class="rounded-xl border border-border bg-bg p-5">
+                <h3 class="text-sm font-medium text-primary">Nessuna scheda per questa materia</h3>
+                <p class="mt-1 text-xs text-secondary leading-relaxed">
+                  Crea una o più schede separate per tracciare cosa manca da fare (es. Teoria, Esercizi, Ripasso, Laboratori).
+                </p>
+                <form data-drawer-form="new-board" class="mt-4 flex flex-col sm:flex-row gap-2">
+                  <input
+                    id="new-board-input"
+                    type="text"
+                    required
+                    placeholder="es. Teoria"
+                    class="flex-1 rounded-lg border border-border bg-surface px-3 py-2 text-sm text-primary placeholder-neutral-600 focus:outline-none focus:border-neutral-500"
+                  />
+                  <button
+                    type="submit"
+                    class="px-4 py-2 rounded-lg bg-primary text-bg text-sm font-medium hover:bg-neutral-200 transition-colors shrink-0"
+                  >
+                    Crea scheda
+                  </button>
+                </form>
+              </div>
+            </div>
+          `;
+        } else {
+          const bStats = getBoardStats(activeBoard);
+
+          // Controlli testata della singola scheda (rinomina / elimina inline)
+          let boardHeaderControls = '';
+          if (editingBoardId === activeBoard.id) {
+            boardHeaderControls = `
+              <form data-drawer-form="rename-board" class="flex-1 flex items-center gap-2">
+                <input
+                  id="rename-board-input"
+                  type="text"
+                  required
+                  value="${escapeHtml(activeBoard.title)}"
+                  class="flex-1 rounded-lg border border-border bg-bg px-2.5 py-1 text-sm text-primary focus:outline-none focus:border-neutral-500"
+                />
+                <button type="submit" class="px-2.5 py-1 rounded-lg bg-primary text-bg text-xs font-medium hover:bg-neutral-200">Salva</button>
+                <button type="button" data-drawer-action="cancel-rename-board" class="px-2 py-1 text-xs text-secondary hover:text-primary">Annulla</button>
+              </form>
+            `;
+          } else if (confirmDeleteBoardId === activeBoard.id) {
+            boardHeaderControls = `
+              <div class="flex-1 flex items-center justify-between gap-2 text-xs">
+                <span class="text-secondary">Eliminare "${escapeHtml(activeBoard.title)}"?</span>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" data-drawer-action="confirm-delete-board" class="px-2.5 py-1 rounded-md border border-red-900/60 bg-red-950/30 text-red-400 hover:text-red-300 font-medium">
+                    Elimina
+                  </button>
+                  <button type="button" data-drawer-action="cancel-delete-board" class="px-2 py-1 text-secondary hover:text-primary">
+                    Annulla
+                  </button>
+                </div>
+              </div>
+            `;
+          } else {
+            boardHeaderControls = `
+              <div class="min-w-0 flex items-baseline gap-2">
+                <h3 class="text-sm font-semibold text-primary truncate">${escapeHtml(activeBoard.title)}</h3>
+                <span class="font-mono tabular-nums text-xs ${bStats.total > 0 && bStats.pct === 100 ? 'text-emerald-400' : 'text-secondary'}">${bStats.done}/${bStats.total} (${bStats.pct}%)</span>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button type="button" data-drawer-action="start-rename-board" class="px-2 py-1 rounded text-xs text-secondary hover:text-primary hover:bg-bg transition-colors">
+                  Rinomina
+                </button>
+                <button type="button" data-drawer-action="ask-delete-board" class="px-2 py-1 rounded text-xs text-secondary hover:text-red-400 hover:bg-bg transition-colors">
+                  Elimina
+                </button>
+              </div>
+            `;
+          }
+
+          // Filtraggio voci
+          const visibleItems = activeBoard.items.filter((it) => {
+            if (itemFilter === 'todo') return !it.done;
+            if (itemFilter === 'done') return it.done;
+            return true;
+          });
+
+          const filterBtn = (key, label) => {
+            const active = itemFilter === key;
+            return `
+              <button
+                type="button"
+                data-drawer-action="set-filter"
+                data-filter="${key}"
+                class="px-2 py-1 rounded-md text-xs transition-colors ${active ? 'bg-neutral-800 text-primary font-medium' : 'text-secondary hover:text-primary'}"
+              >
+                ${label}
+              </button>
+            `;
+          };
+
+          const clearDoneHtml = bStats.done > 0
+            ? (confirmClearDone
+                ? `
+                  <div class="flex items-center gap-1.5 text-xs">
+                    <button type="button" data-drawer-action="confirm-clear-done" class="text-red-400 hover:text-red-300 font-medium px-1.5 py-0.5 rounded border border-red-900/60 bg-red-950/30">Conferma</button>
+                    <button type="button" data-drawer-action="cancel-clear-done" class="text-secondary hover:text-primary px-1 py-0.5">Annulla</button>
+                  </div>
+                `
+                : `
+                  <button type="button" data-drawer-action="ask-clear-done" class="text-xs text-secondary hover:text-red-400 transition-colors">
+                    Rimuovi fatte (${bStats.done})
+                  </button>
+                `)
+            : '';
+
+          // Lista voci checklist
+          const itemsListHtml = visibleItems.length === 0
+            ? `
+              <div class="rounded-lg border border-dashed border-border p-6 text-center text-xs text-secondary">
+                ${activeBoard.items.length === 0
+                  ? 'Nessuna voce in questa scheda. Aggiungi sopra cosa devi completare.'
+                  : (itemFilter === 'todo' ? 'Tutto completato in questa scheda.' : 'Nessuna voce completata.')}
+              </div>
+            `
+            : visibleItems.map((it) => {
+                const realIdx = activeBoard.items.findIndex((x) => x.id === it.id);
+                if (editingItemId === it.id) {
+                  return `
+                    <li class="rounded-lg border border-neutral-600 bg-bg p-2.5">
+                      <form data-drawer-form="edit-item" data-item-id="${it.id}" class="flex items-center gap-2">
+                        <input
+                          id="edit-item-input"
+                          type="text"
+                          required
+                          value="${escapeHtml(it.text)}"
+                          class="flex-1 rounded-md border border-border bg-surface px-2.5 py-1 text-sm text-primary focus:outline-none focus:border-neutral-500"
+                        />
+                        <button type="submit" class="px-2.5 py-1 rounded-md bg-primary text-bg text-xs font-medium hover:bg-neutral-200">Salva</button>
+                        <button type="button" data-drawer-action="cancel-edit-item" class="px-2 py-1 text-xs text-secondary hover:text-primary">Annulla</button>
+                      </form>
+                    </li>
+                  `;
+                }
+
+                const reorderControls = itemFilter === 'all' && activeBoard.items.length > 1
+                  ? `
+                    <button
+                      type="button"
+                      data-drawer-action="move-item-up"
+                      data-item-id="${it.id}"
+                      ${realIdx === 0 ? 'disabled' : ''}
+                      class="px-1 py-0.5 rounded text-xs text-neutral-500 hover:text-primary disabled:opacity-25 disabled:pointer-events-none"
+                      title="Sposta su"
+                    >↑</button>
+                    <button
+                      type="button"
+                      data-drawer-action="move-item-down"
+                      data-item-id="${it.id}"
+                      ${realIdx === activeBoard.items.length - 1 ? 'disabled' : ''}
+                      class="px-1 py-0.5 rounded text-xs text-neutral-500 hover:text-primary disabled:opacity-25 disabled:pointer-events-none"
+                      title="Sposta giù"
+                    >↓</button>
+                  `
+                  : '';
+
+                return `
+                  <li class="group rounded-lg border border-border bg-bg px-3 py-2.5 flex items-start gap-3 hover:border-neutral-700 transition-colors">
+                    <button
+                      type="button"
+                      data-drawer-action="toggle-item"
+                      data-item-id="${it.id}"
+                      role="checkbox"
+                      aria-checked="${it.done}"
+                      class="mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${it.done ? 'bg-emerald-500/85 border-emerald-500 text-bg' : 'border-neutral-600 bg-surface hover:border-neutral-400'}"
+                      title="${it.done ? 'Segna da fare' : 'Segna completata'}"
+                    >
+                      ${it.done ? '<svg class="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : ''}
+                    </button>
+                    <button
+                      type="button"
+                      data-drawer-action="toggle-item"
+                      data-item-id="${it.id}"
+                      class="flex-1 text-left text-sm leading-snug break-words ${it.done ? 'line-through text-neutral-500' : 'text-primary'}"
+                    >
+                      ${escapeHtml(it.text)}
+                    </button>
+                    <div class="flex items-center gap-0.5 shrink-0 opacity-85 sm:opacity-50 sm:group-hover:opacity-100 transition-opacity">
+                      ${reorderControls}
+                      <button
+                        type="button"
+                        data-drawer-action="start-edit-item"
+                        data-item-id="${it.id}"
+                        class="px-1.5 py-0.5 rounded text-xs text-secondary hover:text-primary"
+                        title="Modifica voce"
+                      >Modifica</button>
+                      <button
+                        type="button"
+                        data-drawer-action="delete-item"
+                        data-item-id="${it.id}"
+                        class="px-1.5 py-0.5 rounded text-xs text-secondary hover:text-red-400"
+                        title="Elimina voce"
+                      >×</button>
+                    </div>
+                  </li>
+                `;
+              }).join('');
+
+          bodyHtml = `
+            <!-- Intestazione scheda attiva + progresso + form aggiunta -->
+            <div class="px-5 py-4 border-b border-border/80 flex flex-col gap-3 shrink-0">
+              <div class="flex items-center justify-between gap-2 min-h-[28px]">
+                ${boardHeaderControls}
+              </div>
+
+              <!-- Barra progresso singola scheda -->
+              <div class="h-1.5 w-full rounded-full bg-bg overflow-hidden border border-border/60">
+                <div class="h-full ${bStats.pct === 100 && bStats.total > 0 ? 'bg-emerald-500/85' : 'bg-neutral-300'} transition-all duration-300" style="width: ${bStats.pct}%"></div>
+              </div>
+
+              <!-- Input aggiunta voce -->
+              <form data-drawer-form="add-item" class="flex gap-2">
+                <input
+                  id="new-item-input"
+                  type="text"
+                  required
+                  placeholder="Aggiungi cosa manca da fare..."
+                  class="flex-1 rounded-lg border border-border bg-bg px-3 py-2 text-sm text-primary placeholder-neutral-600 focus:outline-none focus:border-neutral-500"
+                />
+                <button
+                  type="submit"
+                  class="px-3.5 py-2 rounded-lg bg-primary text-bg text-sm font-medium hover:bg-neutral-200 transition-colors shrink-0"
+                >
+                  Aggiungi
+                </button>
+              </form>
+
+              <!-- Filtri e pulizia -->
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div class="inline-flex items-center gap-0.5 rounded-lg border border-border bg-bg p-0.5">
+                  ${filterBtn('all', `Tutte (${bStats.total})`)}
+                  ${filterBtn('todo', `Da fare (${bStats.total - bStats.done})`)}
+                  ${filterBtn('done', `Fatte (${bStats.done})`)}
+                </div>
+                ${clearDoneHtml}
+              </div>
+            </div>
+
+            <!-- Lista scorrevole voci -->
+            <div class="flex-1 overflow-y-auto px-5 py-4">
+              <ul class="flex flex-col gap-2">
+                ${itemsListHtml}
+              </ul>
+            </div>
+          `;
+        }
+
+        // Assemblaggio completo del drawer
+        drawerPanel.innerHTML = `
+          <!-- Header Materia -->
+          <div class="px-5 py-4 border-b border-border bg-bg/60 shrink-0">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <h2 class="text-base font-semibold text-primary truncate">${escapeHtml(exam.name)}</h2>
+                  <span class="shrink-0 font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded border border-border bg-surface text-secondary">
+                    ${getCountdownBadge(exam, now)}
+                  </span>
+                </div>
+                <div class="mt-1 flex items-center gap-2 text-xs text-secondary">
+                  <span class="font-mono tabular-nums">${formatDisplayDate(exam.date)}</span>
+                  ${examStats.total > 0 ? `<span class="text-neutral-600">•</span><span class="font-mono tabular-nums">Totale: ${examStats.done}/${examStats.total} (${examStats.pct}%)</span>` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                data-drawer-action="close"
+                class="px-2.5 py-1 rounded-lg border border-border bg-surface text-sm text-secondary hover:text-primary hover:border-neutral-600 transition-colors shrink-0"
+                title="Chiudi (Esc)"
+              >
+                ×
+              </button>
+            </div>
+
+            <!-- Barra schede (tab) -->
+            <div class="mt-3.5 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              ${tabsHtml}
+              ${!isCreatingBoard && exam.boards.length > 0 ? `
+                <button
+                  type="button"
+                  data-drawer-action="start-new-board"
+                  class="shrink-0 px-2.5 py-1.5 rounded-lg border border-dashed border-border text-xs text-secondary hover:text-primary hover:border-neutral-500 transition-colors"
+                >
+                  + Nuova scheda
+                </button>
+              ` : ''}
+            </div>
+            ${newBoardInlineHtml}
+          </div>
+
+          <!-- Contenuto scheda selezionata -->
+          ${bodyHtml}
+        `;
+      }
+
+      // --- Aggiornamento leggero al secondo ---
       let lastDayKey = '';
       function tick() {
         const now = new Date();
@@ -561,7 +1107,6 @@
 
         const dayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
         if (lastDayKey && lastDayKey !== dayKey) {
-          // Cambio giorno a mezzanotte: ricalcola e riordina tutto
           lastDayKey = dayKey;
           renderExams();
           return;
@@ -578,7 +1123,7 @@
         }
       }
 
-      // --- Event Listeners ---
+      // --- Event Listeners Principali ---
       modeRealBtn.addEventListener('click', () => {
         displayMode = 'real';
         saveMode();
@@ -622,7 +1167,6 @@
             fullscreenBtn.textContent = 'Schermo intero';
           }
         } catch (err) {
-          // Fallback visivo pulito se Fullscreen API è bloccata (es. iframe)
           fallbackFullscreen = !fallbackFullscreen;
           controlsVisible = !fallbackFullscreen;
           controlsPanel.classList.toggle('hidden', !controlsVisible);
@@ -649,10 +1193,11 @@
         if (!name || !date) return;
 
         exams.push({
-          id: 'ex-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+          id: makeId('ex'),
           name,
           type,
-          date
+          date,
+          boards: []
         });
         saveExams();
         nameInput.value = '';
@@ -660,7 +1205,7 @@
         renderExams();
       });
 
-      // Delegazione eventi sulle schede (modifica, salvataggio, rimozione)
+      // Delegazione eventi sulle card esami
       examsGrid.addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-action]');
         if (!btn) return;
@@ -668,9 +1213,12 @@
         const action = btn.dataset.action;
         const id = btn.dataset.id;
 
-        if (action === 'delete') {
+        if (action === 'open-boards') {
+          openDrawer(id);
+        } else if (action === 'delete') {
           exams = exams.filter((ex) => ex.id !== id);
           if (editingId === id) editingId = null;
+          if (activeExamId === id) closeDrawer();
           saveExams();
           renderExams();
         } else if (action === 'edit') {
@@ -692,6 +1240,209 @@
           editingId = null;
           saveExams();
           renderExams();
+          if (activeExamId === id) renderDrawer();
+        }
+      });
+
+      // --- Event Listeners Drawer ---
+      drawerBackdrop.addEventListener('click', closeDrawer);
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape' || activeExamId === null) return;
+        if (editingItemId !== null) {
+          editingItemId = null;
+          renderDrawer();
+        } else if (editingBoardId !== null) {
+          editingBoardId = null;
+          renderDrawer();
+        } else if (isCreatingBoard) {
+          isCreatingBoard = false;
+          renderDrawer();
+        } else if (confirmDeleteBoardId !== null || confirmClearDone) {
+          confirmDeleteBoardId = null;
+          confirmClearDone = false;
+          renderDrawer();
+        } else {
+          closeDrawer();
+        }
+      });
+
+      drawerPanel.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-drawer-action]');
+        if (!btn) return;
+
+        const action = btn.dataset.drawerAction;
+        const exam = getActiveExam();
+        if (!exam && action !== 'close') return;
+
+        if (action === 'close') {
+          closeDrawer();
+          return;
+        }
+
+        if (action === 'select-board') {
+          activeBoardId = btn.dataset.boardId;
+          resetDrawerTransientState();
+          renderDrawer();
+          return;
+        }
+
+        if (action === 'start-new-board') {
+          resetDrawerTransientState();
+          isCreatingBoard = true;
+          renderDrawer();
+          focusInDrawer('#new-board-input');
+          return;
+        }
+
+        if (action === 'cancel-new-board') {
+          isCreatingBoard = false;
+          renderDrawer();
+          return;
+        }
+
+        const board = exam.boards.find((b) => b.id === activeBoardId);
+        if (!board) return;
+
+        if (action === 'start-rename-board') {
+          resetDrawerTransientState();
+          editingBoardId = board.id;
+          renderDrawer();
+          focusInDrawer('#rename-board-input', true);
+        } else if (action === 'cancel-rename-board') {
+          editingBoardId = null;
+          renderDrawer();
+        } else if (action === 'ask-delete-board') {
+          resetDrawerTransientState();
+          confirmDeleteBoardId = board.id;
+          renderDrawer();
+        } else if (action === 'cancel-delete-board') {
+          confirmDeleteBoardId = null;
+          renderDrawer();
+        } else if (action === 'confirm-delete-board') {
+          exam.boards = exam.boards.filter((b) => b.id !== board.id);
+          activeBoardId = exam.boards.length > 0 ? exam.boards[0].id : null;
+          resetDrawerTransientState();
+          saveExams();
+          renderDrawer();
+          renderExams();
+        } else if (action === 'set-filter') {
+          itemFilter = btn.dataset.filter || 'all';
+          confirmClearDone = false;
+          renderDrawer();
+        } else if (action === 'ask-clear-done') {
+          confirmClearDone = true;
+          renderDrawer();
+        } else if (action === 'cancel-clear-done') {
+          confirmClearDone = false;
+          renderDrawer();
+        } else if (action === 'confirm-clear-done') {
+          board.items = board.items.filter((it) => !it.done);
+          confirmClearDone = false;
+          saveExams();
+          renderDrawer();
+          renderExams();
+        } else if (action === 'toggle-item') {
+          const itemId = btn.dataset.itemId;
+          const item = board.items.find((it) => it.id === itemId);
+          if (!item) return;
+          item.done = !item.done;
+          confirmClearDone = false;
+          saveExams();
+          renderDrawer();
+          renderExams();
+        } else if (action === 'start-edit-item') {
+          resetDrawerTransientState();
+          editingItemId = btn.dataset.itemId;
+          renderDrawer();
+          focusInDrawer('#edit-item-input', true);
+        } else if (action === 'cancel-edit-item') {
+          editingItemId = null;
+          renderDrawer();
+        } else if (action === 'delete-item') {
+          const itemId = btn.dataset.itemId;
+          board.items = board.items.filter((it) => it.id !== itemId);
+          if (editingItemId === itemId) editingItemId = null;
+          saveExams();
+          renderDrawer();
+          renderExams();
+        } else if (action === 'move-item-up' || action === 'move-item-down') {
+          const itemId = btn.dataset.itemId;
+          const idx = board.items.findIndex((it) => it.id === itemId);
+          if (idx === -1) return;
+          const swapIdx = action === 'move-item-up' ? idx - 1 : idx + 1;
+          if (swapIdx < 0 || swapIdx >= board.items.length) return;
+          const temp = board.items[idx];
+          board.items[idx] = board.items[swapIdx];
+          board.items[swapIdx] = temp;
+          saveExams();
+          renderDrawer();
+        }
+      });
+
+      drawerPanel.addEventListener('submit', (e) => {
+        const form = e.target.closest('form[data-drawer-form]');
+        if (!form) return;
+        e.preventDefault();
+
+        const exam = getActiveExam();
+        if (!exam) return;
+
+        const formType = form.dataset.drawerForm;
+
+        if (formType === 'new-board') {
+          const input = form.querySelector('#new-board-input');
+          const title = input?.value.trim();
+          if (!title) return;
+
+          const newBoard = { id: makeId('brd'), title, items: [] };
+          exam.boards.push(newBoard);
+          activeBoardId = newBoard.id;
+          itemFilter = 'all';
+          resetDrawerTransientState();
+          saveExams();
+          renderDrawer();
+          renderExams();
+          focusInDrawer('#new-item-input');
+          return;
+        }
+
+        const board = exam.boards.find((b) => b.id === activeBoardId);
+        if (!board) return;
+
+        if (formType === 'rename-board') {
+          const input = form.querySelector('#rename-board-input');
+          const title = input?.value.trim();
+          if (!title) return;
+
+          board.title = title;
+          editingBoardId = null;
+          saveExams();
+          renderDrawer();
+          renderExams();
+        } else if (formType === 'add-item') {
+          const input = form.querySelector('#new-item-input');
+          const text = input?.value.trim();
+          if (!text) return;
+
+          board.items.push({ id: makeId('itm'), text, done: false });
+          if (itemFilter === 'done') itemFilter = 'all';
+          confirmClearDone = false;
+          saveExams();
+          renderDrawer();
+          renderExams();
+          focusInDrawer('#new-item-input');
+        } else if (formType === 'edit-item') {
+          const itemId = form.dataset.itemId;
+          const input = form.querySelector('#edit-item-input');
+          const text = input?.value.trim();
+          if (!text) return;
+
+          const item = board.items.find((it) => it.id === itemId);
+          if (item) item.text = text;
+          editingItemId = null;
+          saveExams();
+          renderDrawer();
         }
       });
 
